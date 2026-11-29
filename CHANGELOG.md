@@ -2,6 +2,13 @@
 
 本文件记录 sb-ops 的版本变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。
 
+## [0.8.5] - 2026-11-29
+
+### 变更
+
+- **内嵌 sing-box 内核升级 v1.14.3 → v1.14.6**：跨 1.14.4/1.14.5/1.14.6 三个修复版（上游发布说明仅「Fixes and improvements」，按提交对照项目实际用到的内核面）。与本项目直接相关的修复：① **hy2 salamander 混淆数据面**（sing-quic 与 quic-go 分支 mod.9→mod.15 的专项修复）——混淆服务端的 UDP socket 此前被包装层挡住，quic-go 拿不到批量收发与 packet info、缓冲区设置也不生效（现以 Transport packet codec 接入，socket 保留 packet info/ECN/DF 与批量收发）；逐字节取模的 XOR 改为分块 `subtle.XORBytes`；写路径不再原地改写调用方缓冲（此前重传的 CONNECTION_CLOSE 被混淆层破坏）；不超过盐长的 runt 包按空包处理。hy2 是 TCP 封锁期唯一存活的直连路径、混淆是 v0.8.2 刚启用的对抗手段，这组修复正落在主力协议的数据面上。② **热重启路径的竞争与 panic 面**——remote rule-set 的规则内容改用原子指针（此前 `Close()`/`Cleanup()` 无锁置空 rules，与在途匹配构成数据竞争，正是面板热重启 close→start 的路径）；cache-file 在库已关闭后 view/batch/update 返回 `ErrDatabaseNotOpen` 而非空指针解引用；连接关闭路径过滤 closed/canceled 错误；endpoint 关闭与 pause 更新互斥。③ **DNS 并发正确性**——共享 DNS 连接（DoT/DoH/QUIC）的并发写加锁、请求打包改为 `Copy()`（此前浅拷贝共享底层切片被并发改写）、压缩报文的 TCP 长度前缀按压缩后长度计算。④ **协议与传输**——VLESS Vision 直写后关闭、ws 并发控制帧交错、vmess/vless 写路径缓冲泄漏、xudp/packetaddr 修复、UDP 超大包丢弃而非关闭会话、ACK-only 包不再占用 pacing budget。验收按内核升级波次惯例：全量测试绿；`SB_CHECK_DUMP`/`SB_PROBE_DUMP` 导出全量服务端与 8 份协议客户端配置，官方 CLI `sing-box check`（v1.14.6，六 tags）全部通过；零配置迁移、项目代码零改动，`/connections` 契约不变（clashapi 连接列表零改动；`chains` 改由 `OutboundChain` 派生，`chains[len-1]` 仍是规则命中的顶层出站）。
+- **悬空出站引用由「静默半残」变为「启动即拒」（内核行为变更）**：v1.14.6 起 `box.New` 末尾执行 `router.ValidateRuleActions()`，路由规则引用不存在的出站直接报 `rule[i]: outbound not found`（DNS 规则的 server 引用同理校验）；此前内核照常启动、仅命中规则的连接拨号秒断。面板的四类引用校验与 `Input.Validate` 仍是第一道防线；一旦被绕过，同步在 `Manager.Apply` 创建新实例时失败并回滚上一份配置——存量连接已随旧实例关闭被切断、短暂全停直至旧配置拉起，并记一次同步失败。随内核一并变化：uTLS 升至 `v1.9.0-alpha.1`（预发布版，Reality 服务端握手依赖）、direct 出站多地址拨号由串行改为并行、sing-box 最低 Go 版本升至 1.26.0（仓库 1.27.0，无影响）。
+
 ## [0.8.4] - 2026-11-20
 
 ### 新增
