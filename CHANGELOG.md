@@ -2,6 +2,16 @@
 
 本文件记录 sb-ops 的版本变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。
 
+## [未发布]
+
+### 修复
+
+- **依赖安全修复（govulncheck 清零）**：全量漏洞扫描命中 12 个可达的已知漏洞，v0.8.5 发布资产的对应模块版本全部低于修复版。最要紧的是面板公网 443 的 HTTP/2 服务端——`golang.org/x/net` v0.58.0 → v0.62.0：HPACK 编码器竞态可被恶意客户端打崩进程（GO-2026-6617）、`Trailer` 头绕过头部限额造成内存耗尽（GO-2026-6603），另有流控重复返还、`SETTINGS` 窗口变更 CPU 消耗、客户端接受畸形帧头三项（GO-2026-6612/6611/6610），以及 `html` 包渲染两项不可达项（GO-2026-6866/6860）；面板 443 由 `tls.Listen` + `Serve` 自动协商 h2，且内核与面板同进程，面板崩溃即全部入站中断。同批升级：`google.golang.org/grpc` v1.82.1 → v1.83.2（服务端缺 Host 头 panic、DATA 帧碎片 OOM）、`golang.org/x/crypto` v0.55.0 → v0.59.0（ssh 死锁 DoS；`openpgp` 不可达项）、`brotli` v1.1.0 → v1.2.7 与 `klauspost/compress` v1.19.1 → v1.20.2（解压内存耗尽 / 两块帧 panic）、sing-box 间接依赖 `go-chi/chi` v5.2.5 → v5.3.0（`RealIP` 中间件 IP 伪造，不可达）；`x/*` 配套与 `genproto/rpc` 随之刷新。验收：go1.27.4 工具链下 `govulncheck -show verbose` 三层（符号 / 包 / 模块）全部清零，全量测试 33 包绿。
+
+### 变更
+
+- **发布构建跟随最新 Go 1.27.x 补丁**：`release.yml` 原用 `go-version-file: go.mod`，setup-go 按 `go` 指令整版安装，发布资产一直钉在 go1.27.0（v0.8.3 / v0.8.5 资产实证），而 `ci.yml` 用的是 `1.27.x`——测试跑新补丁、发布缺补丁，标准库随工具链发布的安全修复（HTTP/2 服务端四项在 1.27.2、`MaxBytesReader` 头竞态在 1.27.4）系统性拿不到。现改为 `go-version: '1.27.x'` 与 CI 对齐。
+
 ## [0.8.5] - 2026-11-29
 
 ### 变更

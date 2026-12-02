@@ -25,10 +25,13 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      # 跟随最新 1.27.x 补丁（与 ci.yml 对齐）。此前用 go-version-file: go.mod，
+      # setup-go 按 go 指令整版安装、发布资产钉死在 go1.27.0——标准库的安全
+      # 修复随工具链版本发布，测试跑新补丁而发布缺补丁（govulncheck 实证）。
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: '1.27.x'
           cache-dependency-path: go.sum
 
       - name: Install frontend dependencies
