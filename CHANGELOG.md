@@ -11,6 +11,7 @@
 ### 变更
 
 - **发布构建跟随最新 Go 1.27.x 补丁**：`release.yml` 原用 `go-version-file: go.mod`，setup-go 按 `go` 指令整版安装，发布资产一直钉在 go1.27.0（v0.8.3 / v0.8.5 资产实证），而 `ci.yml` 用的是 `1.27.x`——测试跑新补丁、发布缺补丁，标准库随工具链发布的安全修复（HTTP/2 服务端四项在 1.27.2、`MaxBytesReader` 头竞态在 1.27.4）系统性拿不到。现改为 `go-version: '1.27.x'` 与 CI 对齐。
+- **内嵌 sing-box 内核升级 v1.14.6 → v1.14.7**：上游 12-01 发布的 24 提交小批次（发布说明仅「Fixes and improvements」）。与本项目直接相关的修复：① **hy2 收发节奏**——Brutal ACK 节奏修正与超限 Gecko 包丢弃，经 sing-quic / quic-go（mod.15 → mod.16）依赖升级带入（sing-box 仓库内 hy2 文件无变化）；hy2 是 TCP 封锁期唯一存活的直连路径。② **VMess 写入按上游 headroom 分帧**（sing-vmess 升级，入站与客户端共用）。③ **TCP / TLS DNS 查询在复用的死连接上卡死**——仅配置了 `tcp://`、`tls://` 类 DNS 服务器时涉及。④ direct 出站 ICMP socket 按地址族共享、ICMP 流超时恢复默认；出口组重复 tag 检查去掉平方复杂度。**行为回摆**：1.14.5 给 SOCKS / HTTP 出站加的握手超时（`TCPTimeout`，15s）在 1.14.7 被移除——`warp-masque` 出站在 warp-svc 半死（SOCKS 端口在、不回包）时不再 15 秒失败，改回懒握手、不设固定超时；warphealth 探测自带 15s 预算（`probeTimeout`），判定不受影响。仅涉客户端侧（协议拨测的一次性内核）：Reality 校验失败后的回退改为异步、uTLS ALPS 扩展不匹配修复。上游同批 Cloudflare Tunnel 修复与本项目无关（Argo 是独立 cloudflared 进程）。集成面零变化：`option/` 仅 `fallback_delay` 兼容类型放宽、`/connections` 契约所在的 `common/trafficcontrol` 未动、Go 最低要求仍 1.26.0。验收按内核升级波次惯例：全量测试绿；`SB_CHECK_DUMP` / `SB_PROBE_DUMP` 导出全量服务端与 8 份协议客户端配置，官方 CLI `sing-box check`（v1.14.7，六 tags）9/9 通过；项目代码零改动。
 
 ## [0.8.5] - 2026-11-29
 
