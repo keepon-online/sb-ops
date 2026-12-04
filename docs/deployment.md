@@ -190,7 +190,7 @@ curl -s --socks5-hostname 127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/tra
 curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" --socks5-hostname 127.0.0.1:40000 https://www.google.com/
 ```
 
-配好后总览页出现「WARP 解锁链路」卡片（每 15 分钟自动探测，异常推送 `warp_masque_degraded` 告警）。维护：出口判定再漂移时先点卡片上的「换出口」（面板以 root 直接执行 warp-cli 断开重连，无需 sudoers）；warp-svc 半死形态（warp-cli IPC 超时、SOCKS 无响应、systemd 仍报 active——cloudflare-warp Linux 客户端已知缺陷，跨版本存在）下换出口注定失败，点「重启服务」（面板执行 `systemctl restart warp-svc`，两次生产实例均以此恢复）；卸载恢复：面板删除出站与规则后 `sudo warp-cli disconnect && sudo apt remove -y cloudflare-warp`。
+配好后总览页出现「WARP 解锁链路」卡片（每 15 分钟自动探测，异常推送 `warp_masque_degraded` 告警）。**QUIC 防线**：这条链路只转发 TCP（warp-svc 的 SOCKS5 不支持 UDP）。浏览器对 Google 优先走 HTTP/3（QUIC / UDP 443），而这些流到达服务端时常是裸 IP、命中不了域名规则——没有拦截规则时它们绕过 WARP 直连，Google 看到的仍是 VPS 真实 IP（面板的链路探测恒走「TCP + 域名」，测不出来）。「应用 AI 解锁」会自动建一条「WARP QUIC 拒绝」规则（`google-ip` 规则集 + UDP/443 → 拦截，浏览器随即回退到带域名的 TCP）；手工建规则时照此补一条，否则卡片与告警会提示「Google 的 QUIC 会绕过 warp-masque 直连」。维护：出口判定再漂移时先点卡片上的「换出口」（面板以 root 直接执行 warp-cli 断开重连，无需 sudoers）；warp-svc 半死形态（warp-cli IPC 超时、SOCKS 无响应、systemd 仍报 active——cloudflare-warp Linux 客户端已知缺陷，跨版本存在）下换出口注定失败，点「重启服务」（面板执行 `systemctl restart warp-svc`，两次生产实例均以此恢复）；卸载恢复：面板删除出站与规则后 `sudo warp-cli disconnect && sudo apt remove -y cloudflare-warp`。
 
 **可选：warp-svc 预防性周重启 timer**（对症缓解半死缺陷，升级无解时的保值手段——上游 apt 源全线只有当前版本且无修复说明）。周日 05:00 本地时区执行，避开每日 04:00 数据库备份：
 
