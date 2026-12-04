@@ -47,6 +47,8 @@ func externalCheckInput() Input {
 			{Name: "domains", Enabled: true, Priority: 10, OutboundTag: "proxy", Conditions: servicesingbox.RouteConditions{Domains: []string{"example.com"}, DomainSuffixes: []string{"example.org"}}},
 			{Name: "cidr", Enabled: true, Priority: 20, OutboundTag: "direct", Conditions: servicesingbox.RouteConditions{IPCIDRs: []string{"10.0.0.0/8"}, Ports: []int{443}, Networks: []string{"udp"}, InboundTags: []string{"hy2-in"}}},
 			{Name: "ruleset", Enabled: true, Priority: 30, OutboundTag: "warp", Conditions: servicesingbox.RouteConditions{RuleSets: []string{"ads"}}},
+			// 仅拦 UDP 的 block 规则编译为规则动作 reject(drop)——与 WARP QUIC 防线同形。
+			{Name: "WARP QUIC 拒绝", Enabled: true, Priority: 25, OutboundTag: "block", Conditions: servicesingbox.RouteConditions{RuleSets: []string{"ads"}, Networks: []string{"udp"}, Ports: []int{443}}},
 		},
 		RuleSets:      []servicesingbox.RuleSet{{Tag: "ads", Format: "binary", URL: "https://example.com/ads.srs", DownloadDetour: "direct"}},
 		CacheFilePath: "/tmp/sb-check/cache.db",

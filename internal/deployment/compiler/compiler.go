@@ -201,7 +201,17 @@ func singBoxRoute(config servicesingbox.Config, rules []servicesingbox.RouteRule
 		if !rule.Enabled {
 			continue
 		}
-		value := map[string]any{"outbound": rule.OutboundTag}
+		value := map[string]any{}
+		if rule.OutboundTag == "block" && udpOnly(rule.Conditions.Networks) {
+			// 仅拦 UDP 的规则改走规则动作 reject(drop)：内核的遗留 block 出站
+			// 对每条 UDP 流打一条 INFO 并以 EPERM 失败、入站再记一条 ERROR
+			// （2026-12 生产 QUIC 拦截实测约 35 条/小时），而 reject 动作在路由层
+			// 被静默吞掉。代理入站本就发不出 ICMP，「静默丢弃」与原语义等价；
+			// 含 TCP 的拦截保持 block，不改变既有行为。
+			value["action"], value["method"] = "reject", "drop"
+		} else {
+			value["outbound"] = rule.OutboundTag
+		}
 		if len(rule.Conditions.Domains) > 0 {
 			value["domain"] = rule.Conditions.Domains
 		}
@@ -251,6 +261,19 @@ func singBoxRuleSets(ruleSets []servicesingbox.RuleSet) []any {
 		values = append(values, value)
 	}
 	return values
+}
+
+// udpOnly 报告网络条件是否只有 udp（空列表或含 tcp 均为否）。
+func udpOnly(networks []string) bool {
+	if len(networks) == 0 {
+		return false
+	}
+	for _, network := range networks {
+		if network != "udp" {
+			return false
+		}
+	}
+	return true
 }
 
 // singBoxDNS 组装 dns 段。sing-box 1.14 起 legacy `address` 服务器格式已
