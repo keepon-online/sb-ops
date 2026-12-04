@@ -243,6 +243,10 @@ type State struct {
 	lastAttempt time.Time
 	lastError   string
 	recent      []bool // 最近 RecentWindow 轮探测是否失败（true=失败，右端最新）
+	// quicBypass 非空表示 Google 的 QUIC 会绕过 WARP 直连（配置级防线缺失的
+	// 人话原因）。与链路判定正交：链路探测走「TCP + 域名」路径恒进得了 WARP，
+	// 对「流量根本没进 WARP」的失效全盲，由装配层每轮另行写入。
+	quicBypass string
 }
 
 func NewState() *State { return &State{} }
@@ -258,6 +262,7 @@ type Snapshot struct {
 	LastError     string
 	RecentSamples int // 窗口内已积累的探测轮数（≤ RecentWindow）
 	RecentFails   int // 窗口内失败的轮数
+	QUICBypass    string
 }
 
 func (s *State) Record(result Result) {
@@ -281,6 +286,14 @@ func (s *State) RecordUnknown(err error) {
 	s.pushOutcome(true)
 }
 
+// RecordQUICBypass 记录最近一轮 Google QUIC 绕过检测的结论：reason 非空即
+// 绕过（驱动 degraded），空串表示受保护、无法判定或未部署，一并清空。
+func (s *State) RecordQUICBypass(reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.quicBypass = reason
+}
+
 // pushOutcome 记录一轮探测结果并裁剪到最近 RecentWindow 轮。
 func (s *State) pushOutcome(failed bool) {
 	s.recent = append(s.recent, failed)
@@ -294,7 +307,7 @@ func (s *State) pushOutcome(failed bool) {
 func (s *State) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.verdict, s.reason, s.warpOn, s.exitFamily = "", "", false, ""
+	s.verdict, s.reason, s.warpOn, s.exitFamily, s.quicBypass = "", "", false, "", ""
 	s.checkedAt, s.lastAttempt, s.lastError = time.Time{}, time.Time{}, ""
 	s.recent = nil
 }
@@ -318,6 +331,7 @@ func (s *State) Snapshot() Snapshot {
 		LastError:     s.lastError,
 		RecentSamples: len(s.recent),
 		RecentFails:   fails,
+		QUICBypass:    s.quicBypass,
 	}
 }
 

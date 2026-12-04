@@ -219,7 +219,10 @@ func newOps(db *sql.DB, sessionTTL time.Duration, apply deployment.ApplyConfig, 
 	// 监听仍在的形态探测永远落在歧义失败里，判定不翻转——照 backup_stalled
 	// 的 stale 语义兜底），或窗口内间歇失败占比达标（时通时断的半死形态：
 	// 间歇成功不断刷新 CheckedAt 洗掉 stale 计时，2026-10-21 线上实例
-	// 持续 5.5 小时零告警）。
+	// 持续 5.5 小时零告警），或 Google 的 QUIC 会绕过 WARP 直连（配置级
+	// 防线缺失，与链路判定正交——链路探测走「TCP + 域名」路径恒进得了
+	// WARP，对「流量根本没进 WARP」全盲，2026-12 线上两天换四次出口无效、
+	// 面板全程绿）。
 	warpHealthDegraded := func(snapshot controlwarphealth.Snapshot) (bool, string) {
 		if snapshot.Verdict == "" {
 			// 尚无成功判定：Stale 需要 CheckedAt 起点、此形态永不触发，
@@ -227,22 +230,39 @@ func newOps(db *sql.DB, sessionTTL time.Duration, apply deployment.ApplyConfig, 
 			if snapshot.Flapping() {
 				return true, flapReason(snapshot)
 			}
-			return false, ""
+		} else {
+			if snapshot.Verdict != controlwarphealth.VerdictOK {
+				return true, snapshot.Reason
+			}
+			if snapshot.Stale(controlwarphealth.StaleAfter) {
+				return true, fmt.Sprintf("链路探测持续失败（最近成功 %s 前）：%s", time.Since(snapshot.CheckedAt).Round(time.Minute), snapshot.LastError)
+			}
+			if snapshot.Flapping() {
+				return true, flapReason(snapshot)
+			}
 		}
-		if snapshot.Verdict != controlwarphealth.VerdictOK {
-			return true, snapshot.Reason
-		}
-		if snapshot.Stale(controlwarphealth.StaleAfter) {
-			return true, fmt.Sprintf("链路探测持续失败（最近成功 %s 前）：%s", time.Since(snapshot.CheckedAt).Round(time.Minute), snapshot.LastError)
-		}
-		if snapshot.Flapping() {
-			return true, flapReason(snapshot)
+		if snapshot.QUICBypass != "" {
+			return true, snapshot.QUICBypass
 		}
 		return false, ""
 	}
+	// Google QUIC 绕过检测：与链路探测同节奏刷新，结论写进 state 驱动
+	// degraded 与总览。ok=false 表示这一轮没有结论（查询出错），保留上一轮。
+	warpQUICBypass := func(ctx context.Context) (reason string, ok bool) {
+		result, err := singBox.WarpQUICBypass(ctx)
+		if err != nil {
+			logger.Error().Err(err).Msg("检测 Google QUIC 绕过失败")
+			return "", false
+		}
+		if !result.Bypassed {
+			return "", true
+		}
+		return fmt.Sprintf("Google 的 QUIC（HTTP/3）会绕过 %s 直连、被 Google 判为 CN 区（%s 的 UDP/443 命中出站 %s）：WARP 链路不转发 UDP，须拒绝 Google IP 段的 QUIC 让浏览器回退 TCP——在分流里对 %s 重新应用「AI 解锁」会自动补上拒绝规则",
+			servicesingbox.WarpMasqueOutboundTag, result.Anchor, result.OutboundTag, servicesingbox.WarpMasqueOutboundTag), true
+	}
 	alerts.SetWarpHealthSource(func() (controlobservability.WarpHealthStatus, bool) {
 		snapshot := warpHealthState.Snapshot()
-		if snapshot.Verdict == "" && !snapshot.Flapping() {
+		if !warpHealthReportable(snapshot) {
 			return controlobservability.WarpHealthStatus{}, false
 		}
 		degraded, reason := warpHealthDegraded(snapshot)
@@ -255,7 +275,7 @@ func newOps(db *sql.DB, sessionTTL time.Duration, apply deployment.ApplyConfig, 
 	})
 	overview.SetWarpHealthSource(func() (controloverview.WarpHealth, bool) {
 		snapshot := warpHealthState.Snapshot()
-		if snapshot.Verdict == "" && !snapshot.Flapping() {
+		if !warpHealthReportable(snapshot) {
 			return controloverview.WarpHealth{}, false
 		}
 		degraded, reason := warpHealthDegraded(snapshot)
@@ -488,10 +508,10 @@ func newOps(db *sql.DB, sessionTTL time.Duration, apply deployment.ApplyConfig, 
 		runEgressGeoLoop(ctx, egressGeoState, logger)
 	})
 	// WARP 解锁链路健康：启动延迟 1 分钟避开 warp-svc 竞速，之后 15 分钟
-	// 一轮；无 warp-masque 出站时空转，degraded 走 warp_masque_degraded 告警
-	// （warning，翻回正常自动恢复）。
+	// 一轮（链路探测 + Google QUIC 绕过检测）；无 warp-masque 出站时空转，
+	// degraded 走 warp_masque_degraded 告警（warning，翻回正常自动恢复）。
 	value.goLoop(background, "warp-health", func(ctx context.Context) {
-		runWarpHealthLoop(ctx, warpHealthState, db, logger)
+		runWarpHealthLoop(ctx, warpHealthState, db, logger, warpQUICBypass)
 	})
 	// 面板新版本自动发现：周期检查 GitHub Release，结果进升级服务缓存与
 	// upgrade_available 告警。
@@ -620,10 +640,11 @@ func runEgressGeoLoop(ctx context.Context, state *controlegressgeo.State, logger
 }
 
 // runWarpHealthLoop 周期探测 WARP MASQUE 解锁链路（经 warp-masque socks
-// 出站指向的本地 WARP 代理校验 warp=on 与 Google 出口判定）。歧义失败只记
-// 状态与日志、粘滞上一个已知判定（防抖）；门控关闭（出站不存在或被删）时
-// Reset 回未检测态并空转。成功不打日志。
-func runWarpHealthLoop(ctx context.Context, state *controlwarphealth.State, database *sql.DB, logger *logging.Logger) {
+// 出站指向的本地 WARP 代理校验 warp=on 与 Google 出口判定），并刷新 Google
+// QUIC 绕过检测（quicBypass 注入，返回 ok=false 的轮次保留上一轮结论）。歧义
+// 失败只记状态与日志、粘滞上一个已知判定（防抖）；门控关闭（出站不存在或
+// 被删）时 Reset 回未检测态并空转。成功不打日志。
+func runWarpHealthLoop(ctx context.Context, state *controlwarphealth.State, database *sql.DB, logger *logging.Logger, quicBypass func(context.Context) (string, bool)) {
 	timer := time.NewTimer(controlwarphealth.CheckInitialDelay)
 	defer timer.Stop()
 	for {
@@ -652,8 +673,21 @@ func runWarpHealthLoop(ctx context.Context, state *controlwarphealth.State, data
 		} else {
 			state.Record(result)
 		}
+		// QUIC 绕过是配置级结论，与链路探测的成败无关，每轮都要查。
+		if quicBypass != nil {
+			if reason, ok := quicBypass(ctx); ok {
+				state.RecordQUICBypass(reason)
+			}
+		}
 		timer.Reset(controlwarphealth.CheckInterval)
 	}
+}
+
+// warpHealthReportable 判断 WARP 链路视图是否已值得上报给告警与总览：有过
+// 成功判定、或间歇失败已构成窗口、或已发现 QUIC 绕过（配置级结论，启动后
+// 首轮链路探测之前就可能成立）。
+func warpHealthReportable(snapshot controlwarphealth.Snapshot) bool {
+	return snapshot.Verdict != "" || snapshot.Flapping() || snapshot.QUICBypass != ""
 }
 
 // flapReason 拼间歇性失败的告警文案；最近一轮恰好成功时 LastError 已被
@@ -673,7 +707,7 @@ func warpMasqueOutbound(ctx context.Context, database *sql.DB) (address string, 
 	var server string
 	var port int
 	err = database.QueryRowContext(ctx,
-		`SELECT server, server_port FROM singbox_outbounds WHERE tag='warp-masque' AND type='socks' LIMIT 1`).Scan(&server, &port)
+		`SELECT server, server_port FROM singbox_outbounds WHERE tag=? AND type='socks' LIMIT 1`, servicesingbox.WarpMasqueOutboundTag).Scan(&server, &port)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

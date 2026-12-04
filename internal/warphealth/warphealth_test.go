@@ -346,6 +346,31 @@ func TestStateFlappingWindow(t *testing.T) {
 	}
 }
 
+func TestStateQUICBypass(t *testing.T) {
+	state := NewState()
+	// QUIC 绕过与链路判定正交：尚无成功判定时也要能上报（启动后首轮探测之前
+	// 就可能成立），且不依赖 Verdict。
+	state.RecordQUICBypass("QUIC 会绕过 WARP 直连")
+	if snapshot := state.Snapshot(); snapshot.QUICBypass == "" || snapshot.Verdict != "" {
+		t.Fatalf("QUIC 绕过未记录或污染了 Verdict: %+v", snapshot)
+	}
+	// 链路探测成功不清除配置级结论——两件事各记各的。
+	state.Record(Result{Verdict: VerdictOK, WarpOn: true, ExitFamily: "ipv6"})
+	if snapshot := state.Snapshot(); snapshot.QUICBypass == "" || snapshot.Verdict != VerdictOK {
+		t.Fatalf("链路探测不应清除 QUIC 绕过: %+v", snapshot)
+	}
+	// 补上防线后的下一轮检测清空；门控关闭的 Reset 同样清空。
+	state.RecordQUICBypass("")
+	if snapshot := state.Snapshot(); snapshot.QUICBypass != "" {
+		t.Fatalf("受保护后应清空: %+v", snapshot)
+	}
+	state.RecordQUICBypass("再次绕过")
+	state.Reset()
+	if snapshot := state.Snapshot(); snapshot.QUICBypass != "" {
+		t.Fatalf("Reset 应清空 QUIC 绕过: %+v", snapshot)
+	}
+}
+
 func contextDeadlineError() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
