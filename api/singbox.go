@@ -168,7 +168,8 @@ func (h *handler) updateSingBoxConfig(c *gin.Context) {
 }
 
 // applySingBoxAITemplate creates or updates the one-click「AI 解锁」route
-// rule (OpenAI/Gemini/Anthropic → selected outbound).
+// rule (OpenAI/Gemini/Anthropic → selected outbound). 目标出站是 warp-masque
+// 时模板会一并落地 Google QUIC 拒绝规则，补一条审计让创建动作可追溯。
 func (h *handler) applySingBoxAITemplate(c *gin.Context) {
 	var request struct {
 		OutboundTag string `json:"outboundTag" binding:"required"`
@@ -176,9 +177,12 @@ func (h *handler) applySingBoxAITemplate(c *gin.Context) {
 	if !httpx.BindJSON(c, &request, "AI 解锁模板无效") {
 		return
 	}
-	value, err := h.SingBox.ApplyAIUnlockTemplate(c.Request.Context(), request.OutboundTag)
+	value, guard, err := h.SingBox.ApplyAIUnlockTemplate(c.Request.Context(), request.OutboundTag)
 	if !h.mutate(c, err, actionSingBoxRouteRuleCreate, resourceSingBoxRouteRule, "", value.ID) {
 		return
+	}
+	if guard != nil {
+		h.audit(c, actionSingBoxRouteRuleCreate, resourceSingBoxRouteRule, guard.ID, ResultSuccess)
 	}
 	httpx.OK(c, value)
 }

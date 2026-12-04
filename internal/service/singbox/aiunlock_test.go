@@ -26,9 +26,12 @@ func TestApplyAIUnlockTemplate(t *testing.T) {
 			}
 		}
 	}
-	rule, err := service.ApplyAIUnlockTemplate(t.Context(), "warp")
+	rule, guard, err := service.ApplyAIUnlockTemplate(t.Context(), "warp")
 	if err != nil {
 		t.Fatalf("apply template: %v", err)
+	}
+	if guard != nil {
+		t.Fatalf("QUIC guard = %#v, want none for a non warp-masque outbound", guard)
 	}
 	if rule.Name != AIUnlockRuleName || rule.OutboundTag != "warp" || !rule.Enabled {
 		t.Fatalf("rule = %#v", rule)
@@ -54,9 +57,12 @@ func TestApplyAIUnlockTemplate(t *testing.T) {
 	if _, err := service.CreateOutbound(t.Context(), OutboundWriteInput{Type: OutboundTypeSOCKS, Tag: "clean", Server: "127.0.0.1", ServerPort: 1080}); err != nil {
 		t.Fatalf("create second outbound: %v", err)
 	}
-	updated, err := service.ApplyAIUnlockTemplate(t.Context(), "clean")
+	updated, guard, err := service.ApplyAIUnlockTemplate(t.Context(), "clean")
 	if err != nil {
 		t.Fatalf("re-apply template: %v", err)
+	}
+	if guard != nil {
+		t.Fatalf("QUIC guard = %#v, want none for a plain socks outbound", guard)
 	}
 	if updated.ID != rule.ID || updated.OutboundTag != "clean" || updated.Priority != rule.Priority {
 		t.Fatalf("updated rule = %#v", updated)
@@ -69,7 +75,7 @@ func TestApplyAIUnlockTemplate(t *testing.T) {
 		t.Fatalf("rules = %d, want 1 (template must upsert)", len(rules))
 	}
 	// 未知出站被拒绝。
-	if _, err := service.ApplyAIUnlockTemplate(t.Context(), "missing"); !errors.As(err, new(*common.ValidationError)) {
+	if _, _, err := service.ApplyAIUnlockTemplate(t.Context(), "missing"); !errors.As(err, new(*common.ValidationError)) {
 		t.Fatalf("unknown outbound err = %v, want validation error", err)
 	}
 }
