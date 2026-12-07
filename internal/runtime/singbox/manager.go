@@ -2,8 +2,10 @@ package singbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"runtime/debug"
@@ -16,6 +18,8 @@ import (
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/service"
+
+	"github.com/keepon-online/sb-ops/internal/runtime/socketsever"
 )
 
 const Mode = "embedded"
@@ -34,6 +38,9 @@ type runtimeInstance interface {
 
 type runtimeConstructor func(context.Context, option.Options) (runtimeInstance, error)
 
+// severFunc 销毁指定本地端口上的残留连接，返回销毁条数（见 socketsever）。
+type severFunc func(ports socketsever.ListenPorts) (int, error)
+
 type Manager struct {
 	mu          sync.Mutex
 	instance    runtimeInstance
@@ -41,6 +48,7 @@ type Manager struct {
 	started     *time.Time
 	failure     string
 	newInstance runtimeConstructor
+	sever       severFunc
 }
 
 func New(logSinks ...LogSink) *Manager {
@@ -50,7 +58,7 @@ func New(logSinks ...LogSink) *Manager {
 	}
 	return &Manager{newInstance: func(ctx context.Context, options option.Options) (runtimeInstance, error) {
 		return newRuntimeInstance(ctx, options, sink)
-	}}
+	}, sever: socketsever.DestroyEstablished}
 }
 
 func (m *Manager) Check(ctx context.Context, content []byte) error {
@@ -67,10 +75,17 @@ func (m *Manager) Apply(ctx context.Context, content []byte) error {
 	defer m.mu.Unlock()
 
 	previous := append([]byte(nil), m.current...)
+	// 关闭前记下本进程的 TCP 监听快照：关闭后不再监听、且属于旧配置入站端口
+	// 的，就是旧内核的监听端口（见 sweepLeftovers）。
+	var before socketsever.ListenPorts
+	if m.instance != nil {
+		before, _ = socketsever.ListenTCPPorts()
+	}
 	// A failed close only means the discarded instance shut down uncleanly;
 	// proceed with the new configuration rather than leaving the kernel
 	// stopped, and fall back to the previous one if the new one cannot start.
 	closeErr := m.closeLocked()
+	m.sweepLeftoversLocked(previous, before)
 	if err := m.startLocked(options, content); err != nil {
 		m.failure = err.Error()
 		if len(previous) > 0 {
@@ -96,9 +111,12 @@ func (m *Manager) Restart(ctx context.Context) error {
 		return errors.New("嵌入式 sing-box 尚未应用配置")
 	}
 	content := append([]byte(nil), m.current...)
-	if err := m.closeLocked(); err != nil {
-		m.failure = err.Error()
-		return err
+	before, _ := socketsever.ListenTCPPorts()
+	closeErr := m.closeLocked()
+	m.sweepLeftoversLocked(content, before)
+	if closeErr != nil {
+		m.failure = closeErr.Error()
+		return closeErr
 	}
 	if err := m.startContentLocked(content); err != nil {
 		m.failure = err.Error()
@@ -141,6 +159,74 @@ func (m *Manager) closeLocked() error {
 		return nil
 	}
 	return err
+}
+
+// sweepLeftovers 在旧实例关闭之后、新实例监听之前，销毁旧实例遗留的会话级
+// 连接。连接跟踪只登记被路由的流，CloseAllConnections 关不到会话本身——
+// gRPC 传输经 h2c Hijack 的连接不受 http.Server.Close 管、sing-mux 会话不经
+// ConnectionManager 登记——旧实例关闭后它们原样存活，客户端在其上开的新流
+// 全撞已关闭的旧路由器（dns router closed），开多路复用的客户端不自愈
+// （2026-12 生产：两条重启前建立的 gRPC 会话分别存活 24h 与 48h+）。
+//
+// 端口范围 = 旧配置的入站监听端口 ∩ 关闭后不再监听的端口。此时没有内核在
+// 监听，这些端口上的已建立连接必然是残留。关闭前取不到快照时无从判定，
+// 跳过清理；清理失败不阻断重启——面板非 root 运行（开发机、CI）时属预期。
+func (m *Manager) sweepLeftoversLocked(config []byte, before socketsever.ListenPorts) {
+	if len(before) == 0 {
+		return
+	}
+	after, err := socketsever.ListenTCPPorts()
+	if err != nil {
+		slog.Debug("跳过热重启残留连接清理", "error", err)
+		return
+	}
+	destroyed, err := m.sever(leftoverPorts(config, before, after))
+	switch {
+	case errors.Is(err, socketsever.ErrNotPermitted):
+		slog.Debug("跳过热重启残留连接清理", "error", err)
+	case err != nil:
+		slog.Warn("热重启残留连接清理失败", "error", err)
+	case destroyed > 0:
+		slog.Info("已切断旧内核遗留的残留连接", "count", destroyed)
+	}
+}
+
+// leftoverPorts 求需要清理残留连接的端口：旧配置的入站监听端口 ∩ 关闭前在
+// 监听、关闭后已不再监听的端口。交集让清理只落在「确实是旧内核在听」的
+// 端口上：面板自身的监听（HTTP/TLS/Clash API）从不出现在内核配置里，自然
+// 排除；配置里的 UDP 入站没有 TCP 监听，进不了交集。
+func leftoverPorts(config []byte, before, after socketsever.ListenPorts) socketsever.ListenPorts {
+	ports := socketsever.ListenPorts{}
+	for port := range inboundListenPorts(config) {
+		if _, wasListening := before[port]; !wasListening {
+			continue
+		}
+		if _, stillListening := after[port]; stillListening {
+			continue
+		}
+		ports[port] = struct{}{}
+	}
+	return ports
+}
+
+// inboundListenPorts 读取已编译内核配置里入站的监听端口。直接按 JSON 形状
+// 解析：sing-box 的入站选项是类型联合，逐类型取字段既啰嗦又容易漏。
+func inboundListenPorts(config []byte) socketsever.ListenPorts {
+	var shape struct {
+		Inbounds []struct {
+			ListenPort uint16 `json:"listen_port"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(config, &shape); err != nil {
+		return nil
+	}
+	ports := socketsever.ListenPorts{}
+	for _, inbound := range shape.Inbounds {
+		if inbound.ListenPort > 0 {
+			ports[inbound.ListenPort] = struct{}{}
+		}
+	}
+	return ports
 }
 
 func isClosedNetworkError(err error) bool {
@@ -193,6 +279,9 @@ func (m *Manager) startLocked(options option.Options, content []byte) error {
 // 数分钟。trafficcontrol 管理器（Clash API 连接列表与流量计费共用的跟踪）
 // 对路由连接双向登记，CloseAllConnections 能真正关掉客户端腿。面板恒设
 // PlatformLogWriter，该管理器恒被创建；极端配置下缺失时跳过（退回旧行为）。
+//
+// 这一步只覆盖被路由的流；会话级连接（gRPC 劫持、sing-mux 会话）由随后的
+// sweepLeftovers 按端口兜底销毁——两步合起来才是完整的「切断存量连接」。
 type boxInstance struct {
 	*box.Box
 	ctx context.Context
