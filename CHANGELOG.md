@@ -2,6 +2,12 @@
 
 本文件记录 sb-ops 的版本变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。
 
+## [未发布]
+
+### 修复
+
+- **内核热重启后遗留僵尸会话（gRPC / 多路复用客户端不自愈）**：热重启的第一步 `CloseAllConnections` 只关得到被连接跟踪登记的流，会话级连接关不到——gRPC 传输经 x/net h2c 的 prior-knowledge 路径 `Hijack` 连接，已劫持连接不受 `http.Server.Close()` 管；sing-mux 会话在 `common/mux/router.go` 被直接交给 mux 服务，不经 ConnectionManager 登记。旧实例关闭后这些会话原样存活，客户端继续在其上开新流，每条都撞在已关闭的旧路由器上（`dns router closed`），开多路复用的客户端不自愈。2026-12 线上实证：一次 Argo 重载触发的内核同步后，两条重启前建立的 gRPC 会话分别存活 24 小时与 48 小时以上，期间其上 190 次请求全部失败。现旧实例 Close 之后、新实例监听之前，销毁「旧配置入站监听端口 ∩ 关闭后不再监听的端口」上的已建立 TCP 连接（`internal/runtime/socketsever`：netlink inet_diag 列举 + `SOCK_DESTROY`，按套接字 inode 限定本进程，不误伤同机其它进程）。需要 CAP_NET_ADMIN——面板按 root 部署；非 root 运行时按调试日志跳过，清理失败不阻断重启。附带的回归测试 `TestApplySeversUntrackedGRPCSession` 在清理被换成空操作时稳定失败，因依赖该权限在 CI 上跳过。
+
 ## [0.8.6] - 2026-12-04
 
 ### 修复
