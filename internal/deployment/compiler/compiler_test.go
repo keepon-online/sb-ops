@@ -208,9 +208,14 @@ func TestCompileClashSubscriptionIncludesCommonRules(t *testing.T) {
 	if len(providers) != 39 {
 		t.Fatalf("rule providers = %#v, want 39 providers", providers)
 	}
+	// 上游文件名与规则集名不一致的几个：按名字拼 URL 时上游 404、provider
+	// 永不就绪（客户端每次启动都等它超时），文件名映射必须钉住。
 	for name, want := range map[string]map[string]any{
 		"category-ads-all": {"behavior": "domain", "format": "mrs", "path": "./ruleset/category-ads-all.mrs", "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs"},
-		"google-ip":        {"behavior": "ipcidr", "format": "mrs", "path": "./ruleset/google-ip.mrs", "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/google-ip.mrs"},
+		"applemusic":       {"behavior": "domain", "format": "mrs", "path": "./ruleset/applemusic.mrs", "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/apple-music.mrs"},
+		"proxy":            {"behavior": "domain", "format": "mrs", "path": "./ruleset/proxy.mrs", "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-vpnservices.mrs"},
+		"google-ip":        {"behavior": "ipcidr", "format": "mrs", "path": "./ruleset/google-ip.mrs", "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/google.mrs"},
+		"telegram-ip":      {"behavior": "ipcidr", "format": "mrs", "path": "./ruleset/telegram-ip.mrs", "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/telegram.mrs"},
 		"claude":           {"behavior": "classical", "format": "yaml", "path": "./ruleset/claude.yaml", "url": "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Claude/Claude.yaml"},
 	} {
 		provider, ok := providers[name].(map[string]any)

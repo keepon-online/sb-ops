@@ -40,14 +40,10 @@ func ClashRuleSetSources() map[string]RuleSetSource {
 	const legacyBaseURL = "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash"
 	sources := map[string]RuleSetSource{}
 	for _, name := range []string{"category-ads-all", "category-ai-!cn", "openai", "bilibili", "biliintl", "youtube", "google", "geolocation-cn", "telegram", "github", "gitlab", "microsoft", "apple", "applemusic", "facebook", "instagram", "twitter", "tiktok", "linkedin", "netflix", "hulu", "disney", "hbo", "amazon", "bahamut", "coursera", "edx", "udemy", "khanacademy", "category-scholar-!cn", "proxy"} {
-		sources[name] = RuleSetSource{Behavior: "domain", Format: ruleSetFormatMRS, URL: metaBaseURL + "/geosite/" + name + ".mrs"}
+		sources[name] = RuleSetSource{Behavior: "domain", Format: ruleSetFormatMRS, URL: metaBaseURL + "/geosite/" + ruleSetFileName(name) + ".mrs"}
 	}
 	for _, name := range []string{"google-ip", "private", "cn", "telegram-ip"} {
-		fileName := name
-		if name == "telegram-ip" {
-			fileName = "telegram"
-		}
-		sources[name] = RuleSetSource{Behavior: "ipcidr", Format: ruleSetFormatMRS, URL: metaBaseURL + "/geoip/" + fileName + ".mrs"}
+		sources[name] = RuleSetSource{Behavior: "ipcidr", Format: ruleSetFormatMRS, URL: metaBaseURL + "/geoip/" + ruleSetFileName(name) + ".mrs"}
 	}
 	for name, path := range map[string]string{
 		"claude":  "/Claude/Claude.yaml",
@@ -58,6 +54,24 @@ func ClashRuleSetSources() map[string]RuleSetSource {
 		sources[name] = RuleSetSource{Behavior: "classical", Format: ruleSetFormatClassical, URL: legacyBaseURL + path}
 	}
 	return sources
+}
+
+// ruleSetFileName resolves the upstream file behind a rule-set name. Catalog
+// names are the subscription contract (stored rules and provider paths key on
+// them), so a name that differs upstream is absorbed here instead: the geoip
+// files drop the -ip suffix, and "applemusic" / "proxy" are published as
+// apple-music / category-vpnservices. A stale file name is silent — the
+// provider 404s forever and `mihomo -t` never fetches providers to notice.
+func ruleSetFileName(name string) string {
+	switch name {
+	case "applemusic":
+		return "apple-music"
+	case "proxy":
+		return "category-vpnservices"
+	case "google-ip", "telegram-ip":
+		return strings.TrimSuffix(name, "-ip")
+	}
+	return name
 }
 
 // RuleSetMatchResult describes the outcome of evaluating one rule-set against a host.
