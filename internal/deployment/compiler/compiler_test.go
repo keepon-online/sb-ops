@@ -464,6 +464,8 @@ func TestCompileLegacyProtocolSet(t *testing.T) {
 
 	var subscription struct {
 		Proxies []map[string]any `yaml:"proxies"`
+		// mihomo 已移除的全局项：残留只换来内核启动的一条 error。
+		GlobalClientFingerprint string `yaml:"global-client-fingerprint"`
 	}
 	if err := yaml.Unmarshal(subscriptionFor(result, "user"), &subscription); err != nil {
 		t.Fatalf("parse subscription: %v", err)
@@ -483,6 +485,16 @@ func TestCompileLegacyProtocolSet(t *testing.T) {
 	}
 	if proxies["anytls"]["password"] != "legacy-password" || proxies["anytls"]["skip-cert-verify"] != false {
 		t.Fatalf("unexpected AnyTLS subscription: %#v", proxies["anytls"])
+	}
+	// uTLS 指纹逐节点输出：做 TLS 握手的节点自带 chrome；明文（vmess ws）
+	// 与 QUIC（hysteria2/tuic，不走 uTLS）节点不带。
+	for typ, want := range map[string]bool{"vless": true, "anytls": true, "vmess": false, "hysteria2": false, "tuic": false} {
+		if got := proxies[typ]["client-fingerprint"] == "chrome"; got != want {
+			t.Fatalf("%s client-fingerprint = %#v, want chrome=%v", typ, proxies[typ]["client-fingerprint"], want)
+		}
+	}
+	if subscription.GlobalClientFingerprint != "" {
+		t.Fatalf("subscription must not emit the removed global-client-fingerprint: %q", subscription.GlobalClientFingerprint)
 	}
 }
 
@@ -800,6 +812,13 @@ func TestCompileRendersArgoSubscriptionNodes(t *testing.T) {
 	if ws["path"] != "/argo" || ws["headers"].(map[string]any)["Host"] != "tunnel.example.com" {
 		t.Fatalf("ws opts = %#v", ws)
 	}
+	// 隧道节点做 TLS 握手（CF 边缘终结），指纹随节点自带；原生明文节点不带。
+	if preferred["client-fingerprint"] != "chrome" {
+		t.Fatalf("argo node must carry its own uTLS fingerprint: %#v", preferred)
+	}
+	if _, ok := byName["VMess"]["client-fingerprint"]; ok {
+		t.Fatalf("plaintext vmess node must not carry a fingerprint: %#v", byName["VMess"])
+	}
 	if len(byName) != 2 { // 未就绪与重复协议的隧道都不该再产出节点
 		t.Fatalf("names = %#v", byName)
 	}
@@ -852,6 +871,11 @@ func TestCompileArgoOnlyHidesDirectSubscriptionNode(t *testing.T) {
 			if !proxyNames[name] && !groupNames[name] && name != "DIRECT" && name != "REJECT" {
 				t.Fatalf("group %s 引用了不存在的节点 %q", group["name"], name)
 			}
+		}
+		// 自动选择剔除 Argo 的前提是有直连节点可选：只剩隧道节点时保留，
+		// 否则 url-test 组为空。
+		if group["name"] == clashAutoGroup && !reflect.DeepEqual(group["proxies"], []any{"VMess Argo"}) {
+			t.Fatalf("argo-only 自动选择组 = %#v", group["proxies"])
 		}
 	}
 	// 入站必须仍在服务端配置里——cloudflared 的后端就指到它，且收口回环
@@ -931,6 +955,14 @@ func TestSubscriptionUDPGroupMembers(t *testing.T) {
 	fallback := byName[clashFallbackGroup]
 	if !reflect.DeepEqual(fallback["proxies"], []any{"hysteria2", "tuic", "vless-reality", "vmess-ws Argo"}) {
 		t.Fatalf("fallback 优先级排序 = %#v", fallback["proxies"])
+	}
+	// url-test 测不出 Argo 与直连的吞吐差（同一出口、握手延迟同量级）：自动
+	// 选择只收直连节点，Argo 仍留在手动选择的平铺组里。
+	if auto := byName[clashAutoGroup]; !reflect.DeepEqual(auto["proxies"], []any{"hysteria2", "tuic", "vless-reality"}) {
+		t.Fatalf("自动选择组成员 = %#v（Argo 不得混入）", auto["proxies"])
+	}
+	if all := byName[clashAllNodesGroup]; !reflect.DeepEqual(all["proxies"], []any{"hysteria2", "tuic", "vless-reality", "vmess-ws Argo"}) {
+		t.Fatalf("全部节点组成员 = %#v（Argo 必须保留）", all["proxies"])
 	}
 }
 

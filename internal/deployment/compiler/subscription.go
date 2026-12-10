@@ -125,6 +125,7 @@ func clashSubscription(input Input, protocols []serviceprotocol.Protocol, user s
 			proxies = append(proxies, map[string]any{
 				"name": name, "type": "anytls", "server": input.PublicAddress, "port": protocol.ListenPort,
 				"password": device.Password, "sni": setting(protocol, "serverName"), "udp": true, "skip-cert-verify": skipCertVerify(setting(protocol, "serverName")),
+				"client-fingerprint": "chrome",
 			})
 		case serviceprotocol.TypeShadowsocks:
 			proxies = append(proxies, map[string]any{
@@ -158,20 +159,19 @@ func clashSubscription(input Input, protocols []serviceprotocol.Protocol, user s
 		"allow-lan":  false,
 		"mode":       "rule",
 		"log-level":  "info",
-		// 内核增强：统一延迟口径（去握手差异）、TCP 并发拨号（多地址竞速）、
-		// 全局 uTLS chrome 指纹（vless-reality 节点已显式携带 fingerprint，
-		// 此处兜底 trojan 等其余 TLS 节点的握手特征）。
-		"unified-delay":             true,
-		"tcp-concurrent":            true,
-		"global-client-fingerprint": "chrome",
-		"dns":                       clashDNS(),
-		"geodata-mode":              true,
-		"geo-auto-update":           true,
-		"geo-update-interval":       24,
-		"proxies":                   proxies,
-		"proxy-groups":              clashProxyGroups(names, udpNames, hy2Names, argoNames),
-		"rule-providers":            clashRuleProviders(),
-		"rules":                     rules,
+		// 内核增强：统一延迟口径（去握手差异）、TCP 并发拨号（多地址竞速）。
+		// uTLS 指纹没有全局项：mihomo 已移除 global-client-fingerprint（写了
+		// 只报错、不再生效），由各 TLS 节点自带 client-fingerprint。
+		"unified-delay":       true,
+		"tcp-concurrent":      true,
+		"dns":                 clashDNS(),
+		"geodata-mode":        true,
+		"geo-auto-update":     true,
+		"geo-update-interval": 24,
+		"proxies":             proxies,
+		"proxy-groups":        clashProxyGroups(names, udpNames, hy2Names, argoNames),
+		"rule-providers":      clashRuleProviders(),
+		"rules":               rules,
 	}
 	raw, err := yaml.Marshal(document)
 	if err != nil {
@@ -216,6 +216,8 @@ func argoProxyNodes(input Input, protocols []serviceprotocol.Protocol, user serv
 			"name": name, "type": "vmess", "server": server, "port": 443,
 			"uuid": device.UUID, "alterId": 0, "cipher": "auto", "network": "ws",
 			"tls": true, "servername": tunnel.AssignedDomain, "udp": false,
+			// TLS 握手在 CF 边缘终结，指纹随节点自带（mihomo 已无全局项）。
+			"client-fingerprint": "chrome",
 			"ws-opts": map[string]any{
 				"path": setting(protocol, "wsPath"), "headers": map[string]any{"Host": tunnel.AssignedDomain},
 				"max-early-data":         numberSetting(protocol, "wsMaxEarlyData", 0),
@@ -306,7 +308,24 @@ func clashProxyGroups(names, udpNames, hy2Names, argoNames []string) []any {
 	}
 	selectorTargets = append(selectorTargets, names...)
 	selectorTargets = append(selectorTargets, "DIRECT", "REJECT")
-	autoTargets := append([]string(nil), names...)
+	// url-test 按握手延迟择优，而 Argo 与直连同出一台 VPS、延迟同在 200ms
+	// 量级——测不出吞吐差（实测 Argo 仅有 hy2 的 1/12），并列时反而容易
+	// 选中并被 tolerance 粘住。自动选择只收直连节点，Argo 留在故障转移
+	// 末位与各手动选择组；以隧道名单判断，不做名字后缀猜测。只有 Argo
+	// 节点时不剔除（否则组为空）。
+	argoSet := make(map[string]bool, len(argoNames))
+	for _, name := range argoNames {
+		argoSet[name] = true
+	}
+	autoTargets := make([]string, 0, len(names))
+	for _, name := range names {
+		if !argoSet[name] {
+			autoTargets = append(autoTargets, name)
+		}
+	}
+	if len(autoTargets) == 0 {
+		autoTargets = append([]string(nil), names...)
+	}
 	if len(autoTargets) == 0 {
 		autoTargets = []string{"DIRECT"}
 	}
