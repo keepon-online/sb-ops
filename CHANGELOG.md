@@ -2,6 +2,17 @@
 
 本文件记录 sb-ops 的版本变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。
 
+## [0.8.8] - 2026-12-11
+
+### 修复
+
+- **订阅规则集 `applemusic` / `proxy` / `google-ip` 上游 404、provider 永不就绪**：`ClashRuleSetSources` 按规则集名直接拼 MetaCubeX 的 URL，而上游从未发布过 `geosite/applemusic.mrs`、`geosite/proxy.mrs`、`geoip/google-ip.mrs`（v2fly 的名字是 `apple-music` / `category-vpnservices`，geoip 文件名不带 `-ip` 后缀）。三个 provider 永久 404：客户端每次加载配置都为它们重试等待约 45 秒后放弃（Clash Verge 日志 `3 provider caches were not synced`），对应规则（苹果服务里的 Apple Music、代理服务、谷歌 IP 段）从未生效。`mihomo -t` 不拉 provider，CI 的方言门禁对此全盲——上游 404 这类问题 `cn-domains` 已出过一次。规则集名不动（存量策略规则按名引用、provider 路径同名），新增 `ruleSetFileName` 做文件名映射；39 个 provider 的 `.mrs`/`.yaml` 与 dry-run 用的 `.list` 兄弟文件逐个核对全部 200。其中 `proxy` 接的是 v2fly 的 `category-vpnservices`（机场 / VPN 服务商站点）——这条规则此前因 404 等于不存在，升级后会开始生效。
+- **订阅残留 mihomo 已移除的 `global-client-fingerprint`**：mihomo 现行版本对该顶层键只报一条 error、不再生效（`The global-client-fingerprint configuration is removed…`），订阅却仍靠它给「其余 TLS 节点」兜底指纹——实际只有显式自带 `client-fingerprint` 的 vless / trojan 生效，anytls 与 Argo 隧道的 vmess 走的是标准库 TLS 握手。现移除顶层键，由做 TLS 握手的节点各自带 `client-fingerprint: chrome`（补 anytls 与 Argo vmess 两处）；QUIC（hysteria2/tuic）与明文节点不带。修复前后的订阅分别经 mihomo v1.19.33 `-t` 核验：修复前报上述 error，修复后无 error。
+
+### 变更
+
+- **「♻️ 自动选择」url-test 组不再收 Argo 节点**：url-test 按握手延迟择优，而 Argo 与直连节点同出一台 VPS、延迟同为 200ms 量级，分不出优劣——晚高峰实测（2026-12-10）同一份 GitHub 文件 Argo 0.32MB/s、hysteria2 3.7MB/s，自动选择却停在 Argo 上并被 tolerance 粘住。现只收直连节点；Argo 保留在故障转移末位（IP 全封时仍是最后一条活路）与各手动选择组，仅剩 Argo 节点时不剔除（否则组为空）。取舍：手动选「♻️ 自动选择」的用户在 VPS IP 被全封时不会自动切到 Argo，需手动切换；默认的「🛡️ 故障转移」不受影响。
+
 ## [0.8.7] - 2026-12-07
 
 ### 修复
