@@ -317,8 +317,21 @@ func clashProxyGroups(names, udpNames, hy2Names, argoNames []string) []any {
 	for _, name := range argoNames {
 		argoSet[name] = true
 	}
-	autoTargets := make([]string, 0, len(names))
-	for _, name := range names {
+	// 故障转移按穿透优先级排序：hy2（UDP 免疫 TCP 封锁）→ 其余 UDP 原生
+	// （tuic）→ 普通直连 → Argo 兜底（CF 边缘，IP 全封时最后的活路）。
+	// fallback 语义是「按序取首个测活通过者」——封锁期直连节点测活失败
+	// 自动跳过，排序即灾备降级路径。
+	fallbackTargets := sortForFallback(names, udpNames, hy2Names, argoNames)
+	// 自动选择沿用同一优先级（去掉 Argo）。节点名单是按名字典序排的
+	// （Compile 入口排序），首项是谁全看命名；而 mihomo 的 url-test 在首轮
+	// 测速完成前落在列表首项（未测速的节点延迟记 0xffff），此后除非当前
+	// 节点测活失败、或别的节点快出超过 tolerance，否则不换人——各节点
+	// 握手延迟同在 200ms 量级时，选中的就是首项。首项若是 TCP 节点，跨境
+	// 链路的丢包重传全部落在业务流上（2026-12 生产 72 小时约一成流量
+	// 走在字典序首项 anytls 上，与此吻合），故抗丢包的 UDP 原生节点必须
+	// 排前。
+	autoTargets := make([]string, 0, len(fallbackTargets))
+	for _, name := range fallbackTargets {
 		if !argoSet[name] {
 			autoTargets = append(autoTargets, name)
 		}
@@ -329,11 +342,6 @@ func clashProxyGroups(names, udpNames, hy2Names, argoNames []string) []any {
 	if len(autoTargets) == 0 {
 		autoTargets = []string{"DIRECT"}
 	}
-	// 故障转移按穿透优先级排序：hy2（UDP 免疫 TCP 封锁）→ 其余 UDP 原生
-	// （tuic）→ 普通直连 → Argo 兜底（CF 边缘，IP 全封时最后的活路）。
-	// fallback 语义是「按序取首个测活通过者」——封锁期直连节点测活失败
-	// 自动跳过，排序即灾备降级路径。
-	fallbackTargets := sortForFallback(names, udpNames, hy2Names, argoNames)
 	if len(fallbackTargets) == 0 {
 		fallbackTargets = []string{"DIRECT"}
 	}

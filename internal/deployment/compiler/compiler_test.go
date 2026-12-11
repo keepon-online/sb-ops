@@ -966,6 +966,55 @@ func TestSubscriptionUDPGroupMembers(t *testing.T) {
 	}
 }
 
+// TestSubscriptionAutoGroupPrefersUDPNodes Compile 按名字典序排节点，TCP 节点
+// 名字排在前时（生产的 anytls 即如此），自动选择仍须把 UDP 原生节点排到
+// 最前：mihomo 的 url-test 首轮测速前落在列表首项，之后只有别的节点快出
+// 超过 tolerance 才换人——首项是 TCP 节点的话，跨境链路的丢包重传全部落在
+// 业务流上。
+func TestSubscriptionAutoGroupPrefersUDPNodes(t *testing.T) {
+	certificateID := "cert-1"
+	result, err := Compile(Input{
+		PublicAddress: "1.1.1.1",
+		TLSCertPath:   "/etc/sb/tls/fallback-cert.pem", TLSKeyPath: "/etc/sb/tls/fallback-key.pem",
+		CertificatePaths: map[string]CertificatePaths{certificateID: {CertificatePath: "/c.pem", KeyPath: "/k.pem"}},
+		Protocols: []serviceprotocol.Protocol{
+			{ID: "hy2", Name: "hysteria2", Type: serviceprotocol.TypeHysteria2, Enabled: true, Listen: "::", ListenPort: 2446, CertificateID: &certificateID, Settings: map[string]any{"serverName": "panel.example.com"}},
+			{ID: "tuic", Name: "tuic", Type: serviceprotocol.TypeTUIC, Enabled: true, Listen: "::", ListenPort: 2447, CertificateID: &certificateID, Settings: map[string]any{"serverName": "panel.example.com", "congestionControl": "bbr"}},
+			{ID: "vm", Name: "vmess-ws", Type: serviceprotocol.TypeVMess, Enabled: true, Listen: "::", ListenPort: 2445, Settings: map[string]any{"transport": "ws", "wsPath": "/vm", "argoOnly": true}},
+			{ID: "vless", Name: "a-tcp", Type: serviceprotocol.TypeVLESS, Enabled: true, Listen: "::", ListenPort: 2443, Settings: map[string]any{"transport": "tcp", "tlsMode": "reality", "serverName": "www.apple.com", "realityPrivateKey": "yik4VXbFQIL0HzBC2YaTHM0681f4f__GmIqCNY35Cd0", "realityPublicKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "shortId": "01234567"}},
+		},
+		Users:         []serviceuser.ArtifactUser{{ID: "user", Name: "test", Enabled: true}},
+		Devices:       []serviceuser.ArtifactDevice{testDevice("user", "p")},
+		UserProtocols: map[string]map[string]bool{"user": {"hy2": true, "tuic": true, "vm": true, "vless": true}},
+		ArgoTunnels: []serviceargo.Tunnel{
+			{ID: "t1", Name: "主隧道", Enabled: true, Mode: serviceargo.ModeToken, ProtocolID: "vm", AssignedDomain: "tunnel.example.com"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	var subscription map[string]any
+	if err := yaml.Unmarshal(subscriptionFor(result, "user"), &subscription); err != nil {
+		t.Fatalf("parse subscription: %v", err)
+	}
+	for _, value := range subscription["proxy-groups"].([]any) {
+		group := value.(map[string]any)
+		if group["name"] != clashAutoGroup {
+			continue
+		}
+		members := group["proxies"].([]any)
+		if members[0] != "hysteria2" {
+			t.Fatalf("自动选择组首项 = %v（应为最抗丢包的 hysteria2）", members[0])
+		}
+		// 与故障转移同一优先级（去掉 Argo）：hy2 → 其余 UDP → 普通直连。
+		if !reflect.DeepEqual(members, []any{"hysteria2", "tuic", "a-tcp"}) {
+			t.Fatalf("自动选择组成员 = %#v", members)
+		}
+		return
+	}
+	t.Fatalf("缺少 %s 组", clashAutoGroup)
+}
+
 // TestInputValidateRejectsArgoOnlyWithoutTunnel argoOnly 而无绑定它的启用
 // 隧道 = 订阅无节点且入站收口回环，协议完全不可达——编译校验拒绝；隧道
 // 存在但停用同样拒绝（配置意图层面自洽，运行态归 argo manager）。
