@@ -108,15 +108,8 @@ func (s *SyncService) ProtocolRuntimeStatus(ctx context.Context) (ProtocolRuntim
 	}
 
 	hopDesired := map[string]portHopRuleSpec{}
-	for _, protocol := range protocols {
-		if !protocol.Enabled || (protocol.Type != serviceprotocol.TypeHysteria2 && protocol.Type != serviceprotocol.TypeTUIC) {
-			continue
-		}
-		from, to := settingInt(protocol, "portHopFrom"), settingInt(protocol, "portHopTo")
-		if from <= 0 && to <= 0 {
-			continue
-		}
-		hopDesired[protocol.ID] = portHopRuleSpec{ID: protocol.ID, ListenPort: protocol.ListenPort, From: from, To: to}
+	for _, rule := range desiredPortHopRules(protocols) {
+		hopDesired[rule.ID] = rule
 	}
 	hopRules, hopAvailable := map[string]portHopRuleSpec{}, false
 	if len(hopDesired) > 0 {
@@ -249,30 +242,38 @@ func defaultPortHopSnapshot(ctx context.Context) (string, error) {
 func parsePortHopRules(output string) []portHopRuleSpec {
 	rules := []portHopRuleSpec{}
 	for line := range strings.SplitSeq(output, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.Contains(line, "sb-port-hop-") {
-			continue
-		}
-		spec := portHopRuleSpec{}
-		fields := strings.Fields(line)
-		for i := range fields {
-			if i+1 >= len(fields) {
-				break
-			}
-			switch fields[i] {
-			case "--dport":
-				spec.From, spec.To = parsePortRange(fields[i+1])
-			case "--to-ports":
-				spec.ListenPort, _ = strconv.Atoi(fields[i+1])
-			case "--comment":
-				spec.ID = strings.TrimPrefix(strings.Trim(fields[i+1], `"`), "sb-port-hop-")
-			}
-		}
-		if spec.ID != "" {
-			rules = append(rules, spec)
+		if rule, ok := parsePortHopRule(line); ok {
+			rules = append(rules, rule)
 		}
 	}
 	return rules
+}
+
+// parsePortHopRule parses one "iptables -t nat -S PREROUTING" line into the
+// port-hop rule it carries. ok is false for lines that are not a managed rule.
+func parsePortHopRule(line string) (portHopRuleSpec, bool) {
+	if !strings.Contains(line, portHopRulePrefix) {
+		return portHopRuleSpec{}, false
+	}
+	spec := portHopRuleSpec{}
+	fields := strings.Fields(line)
+	for i := range fields {
+		if i+1 >= len(fields) {
+			break
+		}
+		switch fields[i] {
+		case "--dport":
+			spec.From, spec.To = parsePortRange(fields[i+1])
+		case "--to-ports":
+			spec.ListenPort, _ = strconv.Atoi(fields[i+1])
+		case "--comment":
+			spec.ID = strings.TrimPrefix(strings.Trim(fields[i+1], `"`), portHopRulePrefix)
+		}
+	}
+	if spec.ID == "" {
+		return portHopRuleSpec{}, false
+	}
+	return spec, true
 }
 
 func parsePortRange(value string) (int, int) {
