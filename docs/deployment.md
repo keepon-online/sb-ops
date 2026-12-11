@@ -305,6 +305,39 @@ sudo systemctl start sb-ops
 
 备份包含全部状态：用户与设备凭据、订阅 token、审计与流量账目、证书材料。建议异地保存。
 
+### 内核网络参数（推荐）
+
+跨境链路上的丢包在服务端消不掉，但下面这组参数能去掉几类确定性的瓶颈，并让 TCP 节点在丢包时退避得更温和。面板不会修改系统参数，需要手工应用：
+
+```bash
+sudo tee /etc/sysctl.d/90-sb-ops.conf <<'EOF'
+# TCP 拥塞控制：BBR 对随机丢包不敏感（CUBIC 每丢一个包就把拥塞窗口减半），
+# fq 是 BBR 配套的排队规则。/etc/sysctl.conf 里已配置过的话可以省略这两行。
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+
+# UDP 收发缓冲：QUIC 类协议（hysteria2 / tuic）与 WARP MASQUE 隧道都用。
+# 默认 208KB 远小于跨境 170ms 往返、百兆吞吐下的带宽时延积（约 2MB）。
+# 上限放行进程主动申请的大缓冲；默认值照顾不主动申请的进程（实测 warp-svc
+# 只提上限时仍是 208KB）。内存只在真有包排队时占用，不预分配。
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.rmem_default = 8388608
+
+# 长连接空闲后不把拥塞窗口打回起点（代理连接是「空闲—突发」形态）
+net.ipv4.tcp_slow_start_after_idle = 0
+
+# 路径上出现 MTU 黑洞（大包被丢、小包能通）时自动探测更小的 MSS
+net.ipv4.tcp_mtu_probing = 1
+EOF
+sudo sysctl --system
+```
+
+- 套接字缓冲在创建时确定，运行中的进程不会自动吃到新值：`sudo systemctl restart warp-svc`；面板侧等下一次内核同步重建监听即可。
+- 面板的 QUIC 入站（hysteria2 / tuic）以 root 运行时自带 16MB 缓冲，不依赖这里的上限；缓冲这几项实际受益的是 warp-svc 的 MASQUE 套接字。
+- 这是通用调优，收益未单独量化，不是对某个已定位问题的修复。「节点延迟测试不高但打开网页卡顿」的根因在跨境链路丢包，见下方「排障」。
+- 回退：删除该文件后重启，或用 `sysctl -w` 改回原值（Ubuntu 默认：三个缓冲项 `212992`、`tcp_slow_start_after_idle=1`、`tcp_mtu_probing=0`、`default_qdisc=fq_codel`、`tcp_congestion_control=cubic`）。
+
 ### 排障
 
 | 现象 | 入口 |
@@ -312,6 +345,8 @@ sudo systemctl start sb-ops
 | 内核同步失败、面板报「上一份成功配置仍在运行」 | 日志搜 `同步失败`；查 `runtime_state.failure_reason` |
 | 面板通知/实时刷新不动 | 面板自带 SSE 无需配置；检查 /health/ready 与事件流网络 |
 | 节点测不通 | 先看协议是否分配给用户 → 防火墙端口 → 协议「运行状态」列 → 日志中该入站的认证错误 |
+| 延迟测试只有 200ms 左右，打开网页却卡顿 | 多为跨境链路随机丢包，不是服务端慢：延迟测试是单次成功请求，页面加载要求几十次握手都成功，丢一个包就多等零点几秒到一秒以上。验证方法是从国内网络对节点端口重复做 TLS 握手看耗时分布（出现约 1 秒的台阶即丢包重传）。优先走 hysteria2——一条 QUIC 长连接、开流不需要握手；客户端不要停在 TCP 节点上 |
+| 日志里持续出现 `REALITY: processed invalid connection` / `fallback disabled` / `authentication timeout` | 公网扫描器打到监听端口的背景噪音，不是故障信号。需要留意的是日志行前缀时长达到 15 秒的握手失败（`TLS handshake: context deadline exceeded`，Reality 入站同样报成 `processed invalid connection`）——TCP 连上了但 TLS 握手在超时内没完成，看它是否成簇出现、同分钟其它连接是否正常 |
 | 命中分流规则的连接秒断 | 日志搜 `outbound not found`——服务器分流规则引用了不存在的出站 |
 | WARP 出站不可用 | 构建是否带 `with_gvisor`（看构建日志或重新 `make release`） |
 | 证书签发失败 `Incorrect TXT record` | 清理 `_acme-challenge` 下残留 TXT 记录后重试 |
